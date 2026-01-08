@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Visor PDF</title>
+
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+
+    header {
+      position: sticky; top: 0; z-index: 10;
+      display: flex; gap: 8px; align-items: center; justify-content: space-between;
+      padding: 10px env(safe-area-inset-right) 10px env(safe-area-inset-left);
+      border-bottom: 1px solid rgba(127,127,127,.25);
+      backdrop-filter: blur(8px);
+      background: rgba(250,250,250,.85);
+    }
+
+    .group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+    button, a.btn {
+      border: 1px solid rgba(127,127,127,.35);
+      background: transparent;
+      padding: 8px 10px;
+      border-radius: 10px;
+      font: inherit;
+      cursor: pointer;
+      text-decoration: none;
+      color: inherit;
+      user-select: none;
+    }
+
+    button:disabled { opacity: .5; cursor: not-allowed; }
+
+    main {
+      padding: 14px env(safe-area-inset-right) 24px env(safe-area-inset-left);
+    }
+
+    #status { opacity: .85; margin: 10px 0 14px; }
+
+    #canvasWrap {
+      display: grid; place-items: center;
+      width: 100%;
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
+      border-radius: 14px;
+      border: 1px solid rgba(127,127,127,.25);
+      background: rgba(127,127,127,.06);
+      padding: 10px;
+      min-height: 50vh;
+    }
+
+    canvas { max-width: 100%; height: auto; border-radius: 10px; }
+
+    .mono { font-variant-numeric: tabular-nums; }
+  </style>
+
+  <!-- PDF.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+</head>
+
+<body>
+  <header>
+    <div class="group">
+      <button id="prevBtn" title="Anterior">◀</button>
+      <span class="mono">
+        Página <b id="pageNum">-</b> / <b id="pageCount">-</b>
+      </span>
+      <button id="nextBtn" title="Siguiente">▶</button>
+    </div>
+
+    <div class="group">
+      <button id="zoomOut" title="Alejar">–</button>
+      <span class="mono"><b id="zoomLabel">100%</b></span>
+      <button id="zoomIn" title="Acercar">+</button>
+      <button id="rotateBtn" title="Rotar">⤾</button>
+      <a id="openTab" class="btn" target="_blank" rel="noopener">Abrir</a>
+      <a id="download" class="btn" download>Descargar</a>
+    </div>
+  </header>
+
+  <main>
+    <div id="status">Cargando…</div>
+    <div id="canvasWrap">
+      <canvas id="pdfCanvas"></canvas>
+    </div>
+  </main>
+
+  <script>
+    // ====== CONFIG ======
+    // PDF en la MISMA carpeta que index.html
+    const DEFAULT_PDF_FILENAME = "Convocatoria ss.pdf";
+
+    // Permite también pasar por URL:
+    // index.html?src=Otro%20archivo.pdf
+    const params = new URLSearchParams(location.search);
+    const rawUrl = params.get("src") || DEFAULT_PDF_FILENAME;
+
+    // encodeURI convierte espacios a %20 y evita errores por caracteres
+    const pdfUrl = encodeURI(rawUrl);
+
+    // Worker PDF.js
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+    // ====== UI ======
+    const statusEl = document.getElementById("status");
+    const canvas = document.getElementById("pdfCanvas");
+    const ctx = canvas.getContext("2d");
+
+    const prevBtn = document.getElementById("prevBtn");
+    const nextBtn = document.getElementById("nextBtn");
+    const zoomInBtn = document.getElementById("zoomIn");
+    const zoomOutBtn = document.getElementById("zoomOut");
+    const rotateBtn = document.getElementById("rotateBtn");
+
+    const pageNumEl = document.getElementById("pageNum");
+    const pageCountEl = document.getElementById("pageCount");
+    const zoomLabel = document.getElementById("zoomLabel");
+
+    const openTab = document.getElementById("openTab");
+    const download = document.getElementById("download");
+
+    openTab.href = pdfUrl;
+    download.href = pdfUrl;
+
+    let pdfDoc = null;
+    let pageNum = 1;
+    let scale = 1.0;
+    let rotation = 0;
+    let rendering = false;
+
+    function setStatus(msg) {
+      statusEl.textContent = msg;
+    }
+
+    function updateControls() {
+      prevBtn.disabled = !pdfDoc || pageNum <= 1 || rendering;
+      nextBtn.disabled = !pdfDoc || pageNum >= pdfDoc.numPages || rendering;
+
+      zoomLabel.textContent = Math.round(scale * 100) + "%";
+      pageNumEl.textContent = pdfDoc ? pageNum : "-";
+      pageCountEl.textContent = pdfDoc ? pdfDoc.numPages : "-";
+    }
+
+    async function renderPage(num) {
+      if (!pdfDoc) return;
+
+      rendering = true;
+      updateControls();
+      setStatus("Renderizando…");
+
+      const page = await pdfDoc.getPage(num);
+
+      // Ajusta el zoom al ancho del contenedor (se ve bien en móvil)
+      const wrap = document.getElementById("canvasWrap");
+      const baseViewport = page.getViewport({ scale: 1, rotation });
+      const maxWidth = wrap.clientWidth - 24; // margen interno
+      const fitScale = Math.min(maxWidth / baseViewport.width, 2); // límite para no exagerar
+      const effectiveScale = Math.max(scale, fitScale);
+
+      const viewport = page.getViewport({ scale: effectiveScale, rotation });
+
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+
+      await page.render({ canvasContext: ctx, viewport }).promise;
+
+      rendering = false;
+      setStatus("Listo");
+      updateControls();
+    }
+
+    async function loadPdf(url) {
+      try {
+        setStatus("Cargando PDF…");
+        updateControls();
+
+        // Carga el PDF
+        pdfDoc = await pdfjsLib.getDocument({ url }).promise;
+
+        pageNum = 1;
+        updateControls();
+        await renderPage(pageNum);
+
+      } catch (err) {
+        console.error(err);
+        pdfDoc = null;
+        updateControls();
+
+        setStatus(
+          "No se pudo cargar el PDF. " +
+          "Asegúrate de abrir esta página con un servidor (Live Server / localhost) " +
+          "y que el archivo exista: " + DEFAULT_PDF_FILENAME
+        );
+      }
+    }
+
+    // ====== EVENTOS ======
+    prevBtn.addEventListener("click", async () => {
+      if (!pdfDoc || rendering || pageNum <= 1) return;
+      pageNum--;
+      await renderPage(pageNum);
+    });
+
+    nextBtn.addEventListener("click", async () => {
+      if (!pdfDoc || rendering || pageNum >= pdfDoc.numPages) return;
+      pageNum++;
+      await renderPage(pageNum);
+    });
+
+    zoomInBtn.addEventListener("click", async () => {
+      if (!pdfDoc || rendering) return;
+      scale = Math.min(scale + 0.15, 3);
+      await renderPage(pageNum);
+    });
+
+    zoomOutBtn.addEventListener("click", async () => {
+      if (!pdfDoc || rendering) return;
+      scale = Math.max(scale - 0.15, 0.5);
+      await renderPage(pageNum);
+    });
+
+    rotateBtn.addEventListener("click", async () => {
+      if (!pdfDoc || rendering) return;
+      rotation = (rotation + 90) % 360;
+      await renderPage(pageNum);
+    });
+
+    // Si cambias tamaño de pantalla/orientación, re-render
+    window.addEventListener("resize", () => {
+      if (pdfDoc && !rendering) renderPage(pageNum);
+    });
+
+    // ====== INICIO ======
+    updateControls();
+    loadPdf(pdfUrl);
+  </script>
+</body>
+</html>
